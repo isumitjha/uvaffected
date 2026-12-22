@@ -1,0 +1,54 @@
+name: Action
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  self-test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The test workspace in a repository of its own, with a change to lib-utils on a branch.
+      - id: demo
+        run: |
+          demo=$RUNNER_TEMP/demo
+          cp -R tests/fixtures/workspace "$demo"
+          cd "$demo"
+          export GIT_AUTHOR_NAME=demo GIT_AUTHOR_EMAIL=demo@example.com
+          export GIT_COMMITTER_NAME=demo GIT_COMMITTER_EMAIL=demo@example.com
+          git init -q -b main
+          git add -A
+          git commit -q -m Base
+          git switch -q -c change
+          echo "# changed" >> packages/lib/pyproject.toml
+          git commit -q -a -m Change
+          echo "path=$demo" >> "$GITHUB_OUTPUT"
+      - id: uvaffected
+        uses: ./
+        with:
+          base: main
+          working-directory: ${{ steps.demo.outputs.path }}
+      # api has lib-utils in its dev group.
+      - env:
+          MEMBERS: ${{ steps.uvaffected.outputs.members }}
+          MATRIX: ${{ steps.uvaffected.outputs.matrix }}
+          COUNT: ${{ steps.uvaffected.outputs.count }}
+        run: |
+          test "$MEMBERS" = '["api", "lib-utils"]'
+          test "$MATRIX" = '{"include": [{"member": "api", "path": "services/api"}, {"member": "lib-utils", "path": "packages/lib"}]}'
+          test "$COUNT" = 2

@@ -1,0 +1,73 @@
+name: uvaffected
+description: List the members of a uv workspace that a change touches, as a matrix for later jobs
+branding:
+  icon: git-branch
+  color: purple
+
+inputs:
+  base:
+    description: >-
+      Commit or branch to compare HEAD with: the change is everything since their merge base. The
+      default is the pull request's base commit, the merge group's base commit, or the commit
+      before the push. When there is none, as on the first push of a branch, every member is
+      listed.
+    required: false
+    default: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+  working-directory:
+    description: The workspace's root folder, or a folder inside it.
+    required: false
+    default: .
+
+outputs:
+  members:
+    description: JSON array of the affected members' names
+    value: ${{ steps.uvaffected.outputs.members }}
+  matrix:
+    description: >-
+      JSON for `strategy.matrix` through `fromJSON`: `include` has a `member` and its `path` for
+      each affected member
+    value: ${{ steps.uvaffected.outputs.matrix }}
+  count:
+    description: Number of affected members
+    value: ${{ steps.uvaffected.outputs.count }}
+
+runs:
+  using: composite
+  steps:
+    - id: uvaffected
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      # Inputs reach the script only as environment variables, never as text in it.
+      env:
+        UVAFFECTED_BASE: ${{ inputs.base }}
+      run: |
+        # uvaffected needs Python 3.13 or later: from PATH, or from the runner's tool cache, which
+        # has it on GitHub-hosted runners. It only runs the script with it, and changes nothing in
+        # the job's environment.
+        python=
+        candidates=()
+        for name in python3 python3.15 python3.14 python3.13; do
+          if found=$(command -v "$name"); then
+            candidates+=("$found")
+          fi
+        done
+        candidates+=("${RUNNER_TOOL_CACHE:-}"/Python/3.*/*/bin/python3)
+        for found in "${candidates[@]}"; do
+          if [[ $found == /* && -x $found ]] && "$found" -I -c 'import sys; sys.exit(sys.version_info < (3, 13))'; then
+            python=$found
+            break
+          fi
+        done
+        if [[ -z $python ]]; then
+          echo "::error title=uvaffected::found no Python 3.13 or later on PATH or in the runner's tool cache"
+          exit 2
+        fi
+        # The first push of a branch names the all-zero commit as the one before it.
+        if [[ -z $UVAFFECTED_BASE || $UVAFFECTED_BASE =~ ^0+$ ]]; then
+          echo "::notice title=uvaffected::no commit to compare with, so every member is listed"
+          selection=(--all)
+        else
+          # Joined with `=`, a value that starts with `-` is still taken as the base, and refused.
+          selection=("--base=$UVAFFECTED_BASE")
+        fi
+        "$python" -I "$GITHUB_ACTION_PATH/src/uvaffected/cli.py" "${selection[@]}" --github-matrix

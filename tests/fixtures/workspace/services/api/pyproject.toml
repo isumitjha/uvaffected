@@ -1,0 +1,16 @@
+[project]
+name = "api"
+version = "0.1.0"
+requires-python = ">=3.13"
+dependencies = ["core"]
+
+[dependency-groups]
+dev = ["lib-utils"]
+
+[tool.uv.sources]
+core = { workspace = true }
+lib-utils = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
