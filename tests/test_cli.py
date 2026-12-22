@@ -286,12 +286,70 @@ def test_json_lists_members_with_their_folders(repo, capsys):
     assert json.loads(out) == {
         "base": base,
         "members": [
-            {"name": "api", "path": "services/api"},
-            {"name": "auth", "path": "services/api/plugins/auth"},
+            {"name": "api", "path": "services/api", "why": "services/api/src/module.py changed"},
+            {"name": "auth", "path": "services/api/plugins/auth", "why": "depends on api"},
         ],
         "unmatched": ["notes.txt"],
     }
     assert err == "uvaffected: no member or rule covers 1 changed file: notes.txt\n"
+
+
+def why(capsys, base="main"):
+    code, out, err = uvaffected(capsys, "--base", base, "--why")
+    assert code == 0, err
+    return out.splitlines()
+
+
+def test_why_names_the_change_or_the_member_each_member_depends_on(repo, capsys):
+    commit(repo, {"packages/core/src/module.py": CHANGE, "packages/lib/src/module.py": CHANGE})
+    assert why(capsys) == [
+        "api: depends on core",
+        "auth: depends on api",
+        "core: packages/core/src/module.py changed",
+        "lib-utils: packages/lib/src/module.py changed",
+    ]
+    commit(repo, {"packages/lib/src/module.py": "VALUE = 3\n"})
+    assert why(capsys, "HEAD~1") == [
+        "api: has lib-utils in a dependency group",
+        "lib-utils: packages/lib/src/module.py changed",
+    ]
+
+
+def test_why_names_rules_tests_and_the_lock(repo, capsys):
+    base = rules(repo, '[tool.uvaffected.paths]\n"proto/**" = ["Lib_Utils"]\n')
+    edit(repo / "uv.lock", 'name = "six"\nversion = "1.17.0"', 'name = "six"\nversion = "1.17.1"')
+    touch(repo, "proto/user.proto", "packages/core/tests/test_core.py")
+    assert why(capsys, base) == [
+        "api: its locked dependencies changed in uv.lock",
+        "core: packages/core/tests/test_core.py changed, in its tests",
+        'lib-utils: proto/user.proto matches "proto/**"',
+    ]
+
+
+def test_why_follows_packages_from_an_index_and_escapes_file_names(repo, capsys):
+    auth = 'source = { virtual = "services/api/plugins/auth" }\n'
+    edit(repo / "uv.lock", auth, auth + 'dependencies = [\n    { name = "bridge" },\n]\n')
+    bridge = 'name = "bridge"\nversion = "1.0"\nsource = { registry = "https://pypi.org/simple" }\n'
+    lock = (
+        repo / "uv.lock"
+    ).read_text() + f'\n[[package]]\n{bridge}dependencies = [{{ name = "lib-utils" }}]\n'
+    base = commit(repo, {"uv.lock": lock}, "Setup")
+    commit(repo, {"packages/lib/src/a\n::error::b\x1b[31m.py": ""})
+    assert why(capsys, base) == [
+        "api: has lib-utils in a dependency group",
+        "auth: depends on bridge, which depends on lib-utils",
+        "lib-utils: packages/lib/src/a\\n::error::b\\x1b[31m.py changed",
+    ]
+    code, out, _ = uvaffected(capsys, "--base", base, "--json")
+    assert code == 0
+    assert "\x1b" not in out
+    found = json.loads(out)["members"][-1]
+    assert found["why"] == "packages/lib/src/a\n::error::b\x1b[31m.py changed"
+
+
+def test_why_with_all(repo, capsys):
+    code, out, _ = uvaffected(capsys, "--all", "--why")
+    assert (code, out.splitlines()) == (0, [f"{name}: listed with --all" for name in ALL])
 
 
 def test_all_lists_every_member_without_git(tmp_path, capsys, monkeypatch):

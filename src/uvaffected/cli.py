@@ -286,30 +286,33 @@ def relocked(workspace: Workspace, merge_base: str) -> set[str]:
 
 def select(
     workspace: Workspace, files: list[str], merge_base: str
-) -> tuple[set[str], set[str], list[str]]:
+) -> tuple[dict[str, str], dict[str, str], list[str]]:
     """The members that `files` touch themselves; the members whose dependents they do not
     affect: those with changes only to their tests and, if uv.lock changed and no rule covers it,
     those whose locked dependencies changed; and the files outside every member that no rule
-    covers. A file that a rule covers affects what its rules say, not the member it is in."""
+    covers. Each member comes with the first reason found for it. A file that a rule covers
+    affects what its rules say, not the member it is in."""
     folders = {folder: name for name, folder in workspace.members.items()}
-    touched: set[str] = set()
-    themselves: set[str] = set()
+    touched: dict[str, str] = {}
+    themselves: dict[str, str] = {}
     unmatched = []
     for name in files:
         path = PurePosixPath(name)
-        targets = [t for pattern, t in workspace.rules.items() if path.full_match(pattern)]
-        for target in targets:
-            touched.update(workspace.members if target == "all" else target)
-        if targets:
+        rules = [(p, t) for p, t in workspace.rules.items() if path.full_match(p)]
+        for pattern, target in rules:
+            for member in workspace.members if target == "all" else target:
+                touched.setdefault(member, f'{name} matches "{pattern}"')
+        if rules:
             continue
         if name == "uv.lock":
-            themselves |= relocked(workspace, merge_base)
+            for member in relocked(workspace, merge_base):
+                themselves.setdefault(member, "its locked dependencies changed in uv.lock")
         elif member := owner(folders, path):
             inside = PurePosixPath(posixpath.relpath(name, workspace.members[member]))
             if any(inside.full_match(glob) for glob in workspace.tests):
-                themselves.add(member)
+                themselves.setdefault(member, f"{name} changed, in its tests")
             else:
-                touched.add(member)
+                touched.setdefault(member, f"{name} changed")
         else:
             unmatched.append(name)
     return touched, themselves, unmatched
@@ -332,29 +335,40 @@ def graph(lock: Toml) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
     return needs, groups
 
 
-def with_dependents(workspace: Workspace, touched: set[str]) -> set[str]:
-    """`touched` and every member that depends on one of them, directly or through others."""
+def with_dependents(workspace: Workspace, touched: dict[str, str]) -> dict[str, str]:
+    """`touched` and every member that depends on one of them, directly or through others, each
+    with the reason it is affected."""
     needs, groups = graph(workspace.lock)
     users: dict[str, set[str]] = defaultdict(set)
     for name, deps in needs.items():
         for dep in deps:
             users[dep].add(name)
-    reached, todo = set(touched), list(touched)
+    reached, todo = dict(touched), list(touched)
     while todo:
-        for user in users[todo.pop()] - reached:
-            reached.add(user)
+        dep = todo.pop()
+        # A package from an index is not listed, so its own reason goes along.
+        why = (
+            f"depends on {dep}"
+            if dep in workspace.members
+            else f"depends on {dep}, which {reached[dep]}"
+        )
+        for user in sorted(users[dep] - reached.keys()):
+            reached[user] = why
             todo.append(user)
     # A member's dependency groups, such as its test tools, are its own: a change in one reaches
     # that member, not the members that depend on it.
-    reached |= {name for name in workspace.members if groups[name] & reached}
-    return reached & workspace.members.keys()
+    for name in workspace.members:
+        if name not in reached and (used := sorted(groups[name] & reached.keys())):
+            reached[name] = f"has {used[0]} in a dependency group"
+    return {name: why for name, why in reached.items() if name in workspace.members}
 
 
-def affected(args: argparse.Namespace) -> tuple[Workspace, str | None, list[str], list[str]]:
-    """The workspace, the base commit, the affected members by name, and the unmatched files."""
+def affected(args: argparse.Namespace) -> tuple[Workspace, str | None, dict[str, str], list[str]]:
+    """The workspace, the base commit, the affected members by name with the reason for each, and
+    the unmatched files."""
     workspace = load(Path.cwd())
     if args.all:
-        return workspace, None, sorted(workspace.members), []
+        return workspace, None, dict.fromkeys(sorted(workspace.members), "listed with --all"), []
     commit, merge_base, files = changed_files(workspace.root, args.base)
     touched, themselves, unmatched = select(workspace, files, merge_base)
     if unmatched:
@@ -368,20 +382,24 @@ def affected(args: argparse.Namespace) -> tuple[Workspace, str | None, list[str]
     # A member's tests are not part of what its dependents install. The lock hash of a member
     # already covers what it needs, so a member that depends on one whose locked dependencies
     # changed is among them too if its own did, and unaffected if not.
-    return workspace, commit, sorted(with_dependents(workspace, touched) | themselves), unmatched
+    reasons = with_dependents(workspace, touched)
+    reasons |= {name: why for name, why in themselves.items() if name not in touched}
+    return workspace, commit, dict(sorted(reasons.items())), unmatched
 
 
 def list_members(args: argparse.Namespace) -> int:
     output = os.environ.get("GITHUB_OUTPUT")
     if args.github_matrix and not output:
         raise Failure("--github-matrix writes to the file that GITHUB_OUTPUT names, which is unset")
-    workspace, commit, names, unmatched = affected(args)
+    workspace, commit, reasons, unmatched = affected(args)
+    names = list(reasons)
     members = [{"name": name, "path": workspace.members[name]} for name in names]
     if args.json:
-        print(json.dumps({"base": commit, "members": members, "unmatched": unmatched}, indent=2))
+        listed = [member | {"why": reasons[member["name"]]} for member in members]
+        print(json.dumps({"base": commit, "members": listed, "unmatched": unmatched}, indent=2))
     else:
         for name in names:
-            print(printable(name))
+            print(printable(f"{name}: {reasons[name]}" if args.why else name))
     if args.github_matrix and output:
         matrix = {"include": [{"member": m["name"], "path": m["path"]} for m in members]}
         # One line each: JSON escapes line breaks, so no folder name can end its line and add an
@@ -419,7 +437,8 @@ def run_command(args: argparse.Namespace, command: list[str]) -> int:
     program = command[0] if "/" in command[0] else find(command[0])
     if not program:
         raise Failure(f"{command[0]} was not found on PATH")
-    workspace, _, names, _ = affected(args)
+    workspace, _, reasons, _ = affected(args)
+    names = list(reasons)
     if not names:
         print("uvaffected: no member is affected, so there is nothing to run", file=sys.stderr)
         return 0
@@ -487,7 +506,7 @@ def selection(parser: argparse.ArgumentParser) -> None:
 
 
 RUN_USAGE = "uvaffected run (--base REF | --all) [--timeout SECONDS] -- COMMAND [ARG ...]"
-USAGE = f"""uvaffected (--base REF | --all) [--json | --github-matrix]
+USAGE = f"""uvaffected (--base REF | --all) [--json | --github-matrix] [--why]
        {RUN_USAGE}
        uvaffected hash MEMBER"""
 EXIT_STATUS = (
@@ -519,6 +538,11 @@ def main(argv: list[str] | None = None) -> int:
         "--github-matrix",
         action="store_true",
         help="also write the outputs members, matrix and count to the file that GITHUB_OUTPUT names",
+    )
+    parser.add_argument(
+        "--why",
+        action="store_true",
+        help="print why each member is affected next to its name; --json always has it",
     )
     run = argparse.ArgumentParser(
         prog="uvaffected run",
