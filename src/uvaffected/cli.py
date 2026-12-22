@@ -39,6 +39,8 @@ DEFAULT_RULES: dict[str, Any] = {
     "uv.toml": "all",
     ".python-version": "all",
 }
+# A member's tests, relative to its folder: the members that depend on it do not install them.
+DEFAULT_TESTS = ["tests/**"]
 NAME = re.compile(r"[a-z0-9]([a-z0-9._-]*[a-z0-9])?", re.IGNORECASE)  # a valid project name
 SHOWN = 5  # unmatched files named on stderr
 
@@ -54,6 +56,7 @@ class Workspace:
     root: Path
     members: dict[str, str]  # normalized name: folder relative to the root, "." for the root
     rules: dict[str, Any]  # glob: "all", or a list of member names
+    tests: list[str]  # globs relative to each member's folder
     lock: Toml
 
 
@@ -159,9 +162,10 @@ def read_lock(root: Path, members: dict[str, str]) -> Toml:
     return lock
 
 
-def read_rules(pyproject: Toml, members: dict[str, str]) -> dict[str, Any]:
+def read_settings(pyproject: Toml, members: dict[str, str]) -> tuple[dict[str, Any], list[str]]:
+    """The rules for paths, and the globs for each member's tests."""
     settings = pyproject.get("tool", {}).get("uvaffected", {})
-    if unknown := sorted(set(settings) - {"paths"}):
+    if unknown := sorted(set(settings) - {"paths", "tests"}):
         raise Failure(f"[tool.uvaffected] has unknown settings: {', '.join(unknown)}")
     paths = settings.get("paths", {})
     if not isinstance(paths, dict):
@@ -175,13 +179,15 @@ def read_rules(pyproject: Toml, members: dict[str, str]) -> dict[str, Any]:
         if unknown := [name for name in names if name not in members]:
             raise Failure(f"{where} names {', '.join(unknown)}, which is not a workspace member")
         rules[pattern] = names
-    return rules
+    tests = strings(settings.get("tests", DEFAULT_TESTS), "[tool.uvaffected] tests must be a list")
+    return rules, tests
 
 
 def load(start: Path) -> Workspace:
     root, pyproject = find_root(start)
     members = discover(root, pyproject)
-    return Workspace(root, members, read_rules(pyproject, members), read_lock(root, members))
+    rules, tests = read_settings(pyproject, members)
+    return Workspace(root, members, rules, tests, read_lock(root, members))
 
 
 def find(program: str) -> str | None:
@@ -281,12 +287,13 @@ def relocked(workspace: Workspace, merge_base: str) -> set[str]:
 def select(
     workspace: Workspace, files: list[str], merge_base: str
 ) -> tuple[set[str], set[str], list[str]]:
-    """The members that `files` touch themselves; if uv.lock changed and no rule covers it, the
-    members whose locked dependencies changed; and the files outside every member that no rule
+    """The members that `files` touch themselves; the members whose dependents they do not
+    affect: those with changes only to their tests and, if uv.lock changed and no rule covers it,
+    those whose locked dependencies changed; and the files outside every member that no rule
     covers. A file that a rule covers affects what its rules say, not the member it is in."""
     folders = {folder: name for name, folder in workspace.members.items()}
     touched: set[str] = set()
-    locked: set[str] = set()
+    themselves: set[str] = set()
     unmatched = []
     for name in files:
         path = PurePosixPath(name)
@@ -296,12 +303,16 @@ def select(
         if targets:
             continue
         if name == "uv.lock":
-            locked = relocked(workspace, merge_base)
+            themselves |= relocked(workspace, merge_base)
         elif member := owner(folders, path):
-            touched.add(member)
+            inside = PurePosixPath(posixpath.relpath(name, workspace.members[member]))
+            if any(inside.full_match(glob) for glob in workspace.tests):
+                themselves.add(member)
+            else:
+                touched.add(member)
         else:
             unmatched.append(name)
-    return touched, locked, unmatched
+    return touched, themselves, unmatched
 
 
 def graph(lock: Toml) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
@@ -345,7 +356,7 @@ def affected(args: argparse.Namespace) -> tuple[Workspace, str | None, list[str]
     if args.all:
         return workspace, None, sorted(workspace.members), []
     commit, merge_base, files = changed_files(workspace.root, args.base)
-    touched, locked, unmatched = select(workspace, files, merge_base)
+    touched, themselves, unmatched = select(workspace, files, merge_base)
     if unmatched:
         names = ", ".join(map(printable, unmatched[:SHOWN]))
         if len(unmatched) > SHOWN:
@@ -354,9 +365,10 @@ def affected(args: argparse.Namespace) -> tuple[Workspace, str | None, list[str]
             f"uvaffected: no member or rule covers {count(len(unmatched), 'changed file')}: {names}",
             file=sys.stderr,
         )
-    # The lock hash of a member already covers what it needs, so a member that depends on one in
-    # `locked` is in `locked` too if its own locked dependencies changed, and is unaffected if not.
-    return workspace, commit, sorted(with_dependents(workspace, touched) | locked), unmatched
+    # A member's tests are not part of what its dependents install. The lock hash of a member
+    # already covers what it needs, so a member that depends on one whose locked dependencies
+    # changed is among them too if its own did, and unaffected if not.
+    return workspace, commit, sorted(with_dependents(workspace, touched) | themselves), unmatched
 
 
 def list_members(args: argparse.Namespace) -> int:

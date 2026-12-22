@@ -128,6 +128,36 @@ def test_a_rule_for_the_lock_still_decides(repo, capsys):
     assert affected(capsys, base) == ALL
 
 
+@pytest.mark.parametrize(
+    ("changed", "members"),
+    [
+        (["packages/core/tests/test_core.py"], ["core"]),
+        (["packages/core/tests/data/sample.json"], ["core"]),
+        (["packages/core/tests/test_core.py", "packages/core/src/module.py"], ALL),
+        (["services/api/tests/test_api.py"], ["api"]),  # not auth, which needs api
+        (["services/api/plugins/auth/tests/test_auth.py"], ["auth"]),
+        (["packages/core/src/tests.py"], ALL),
+    ],
+)
+def test_a_change_to_a_members_tests_leaves_out_its_dependents(repo, capsys, changed, members):
+    touch(repo, *changed)
+    assert affected(capsys) == members
+
+
+@pytest.mark.parametrize(
+    ("tests", "changed", "members"),
+    [
+        ("[]", "packages/core/tests/test_core.py", ALL),
+        ('["**/test_*.py"]', "packages/core/src/test_core.py", ["core"]),
+        ('["**/test_*.py"]', "packages/core/tests/helpers.py", ALL),
+    ],
+)
+def test_the_tests_can_be_configured(repo, capsys, tests, changed, members):
+    base = rules(repo, f"[tool.uvaffected]\ntests = {tests}\n")
+    touch(repo, changed)
+    assert affected(capsys, base) == members
+
+
 def test_a_file_moved_between_members_affects_both(repo, capsys):
     git(repo, "mv", "services/api/plugins/auth/src/module.py", "packages/lib/src/moved.py")
     git(repo, "commit", "-q", "-m", "Move")
@@ -238,6 +268,7 @@ def test_rules_add_up(repo, capsys):
         ('[tool.uvaffected.paths]\n"x" = [1]\n', 'paths] "x" must be "all" or a list'),
         ("[tool.uvaffected]\npaths = 1\n", "[tool.uvaffected.paths] must be a table of globs"),
         ("[tool.uvaffected]\npath = {}\n", "[tool.uvaffected] has unknown settings: path"),
+        ('[tool.uvaffected]\ntests = "tests/**"\n', "[tool.uvaffected] tests must be a list"),
     ],
 )
 def test_invalid_rules_are_refused(repo, capsys, text, message):
@@ -291,7 +322,7 @@ def root_project(workspace):
     ("changed", "members"),
     [
         ("README.md", ["monorepo"]),
-        ("tests/test_all.py", ["monorepo"]),
+        ("tests/test_all.py", ["monorepo"]),  # the root project's own tests
         ("packages/legacy/src/module.py", ["monorepo"]),
         ("services/api/plugins/auth/src/module.py", ["auth"]),
         ("pyproject.toml", [*ALL, "monorepo"]),

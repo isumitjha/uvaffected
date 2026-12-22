@@ -170,6 +170,17 @@ Any other file outside every member, such as `README.md`, `.github/workflows/ci.
 - The three files above are rules too. Repeat one of their names to change it, such as `".python-version" = []`. A rule for `uv.lock`, such as `"uv.lock" = "all"`, replaces the comparison of the lockfiles.
 - For a workspace in a folder of the repository, paths outside the workspace root start with `../`: `"../shared/**" = "all"`.
 
+## Changes to tests
+
+A change to a member's tests affects that member, but not the members that depend on it: they do not install its tests. The tests are the files that match a glob in `tests`, relative to each member's folder; the default is `tests/**`:
+
+```toml
+[tool.uvaffected]
+tests = ["tests/**", "**/test_*.py", "**/conftest.py"]
+```
+
+`tests = []` turns this off. A file that a rule covers follows the rule, also in a member's tests. Test helpers that other members import belong outside these globs, such as in the member's package.
+
 ## Cache keys
 
 `uvaffected hash` prints a hash of what `uv.lock` holds for one member: its own entry, the entries of the packages it needs through its dependencies, extras and dependency groups, and those of the packages they need through their dependencies and extras, and so on. It changes when any of those entries change, and not when `uv.lock` changes for other members only. Use it for cache keys that should follow one member's dependencies, such as a cached virtual environment or a Docker image layer built with `uv sync --package`:
@@ -198,8 +209,8 @@ The hash covers every extra and dependency group of the member, so it also chang
 2. **The members**, found as uv finds them: the root project, if the root `pyproject.toml` has a `[project]` table, and each folder that a `members` glob matches, that has a `pyproject.toml` and that no `exclude` glob matches, unless it sets `tool.uv.managed = false`. As in uv, `*` in an `exclude` glob also matches `/`. Names are normalized, so `Lib_Utils` is `lib-utils`.
 3. **The lockfile.** `uv.lock` must list exactly these members, each in its folder. If it does not, as after adding a member without running `uv lock`, uvaffected stops with exit code 2 rather than guess the dependencies.
 4. **The changed files**: `git diff --name-only --no-renames` between HEAD and its merge base with `--base`. Only committed changes count, not the working tree or the index. A moved file counts at its old and its new path, so a file moved from one member to another affects both.
-5. **Each file** goes to the rules that match it; `uv.lock` otherwise to the members whose locked dependencies changed; any other file to the member whose folder holds it, the innermost one where members are nested, as they are inside a root project; otherwise it is unmatched.
-6. **The dependents**, from `uv.lock`: every member that needs an affected member through its dependencies or extras is affected, then the members that need those, and so on. Packages from an index count as links in that chain too. A dependency group belongs to its own member: a member that has `lib-utils` in its `dev` group is affected by a change to `lib-utils`, because its tests use it, but the members that depend on that member are not. Neither are those of a member that a change to `uv.lock` affects: the comparison of the lockfiles already found each member whose own locked dependencies changed.
+5. **Each file** goes to the rules that match it; `uv.lock` otherwise to the members whose locked dependencies changed; any other file to the member whose folder holds it, the innermost one where members are nested, as they are inside a root project, and is one of its tests if it matches `tests`; otherwise it is unmatched.
+6. **The dependents**, from `uv.lock`: every member that needs an affected member through its dependencies or extras is affected, then the members that need those, and so on. Packages from an index count as links in that chain too. A dependency group belongs to its own member: a member that has `lib-utils` in its `dev` group is affected by a change to `lib-utils`, because its tests use it, but the members that depend on that member are not. Neither are those of a member whose tests alone changed, nor those of a member that a change to `uv.lock` affects: the comparison of the lockfiles already found each member whose own locked dependencies changed.
 
 ## Safety
 
@@ -219,7 +230,6 @@ The hash covers every extra and dependency group of the member, so it also chang
 
 ## Roadmap
 
-- Leave out a member's dependents when only its tests changed
 - `--why`, to show why each member is affected
 
 ## Development

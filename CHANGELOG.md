@@ -6,6 +6,7 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 
 ### Changed
 
+- A change to a member's tests affects that member, not the members that depend on it. The tests are the files that match the globs in `tests` in `[tool.uvaffected]`, relative to each member's folder: `tests/**` by default, and `tests = []` turns it off.
 - A change to `uv.lock` affects only the members whose locked dependencies changed: those whose own entry, or the entry of a package they need, differs from the lockfile at the merge base. A lockfile that only uv rewrote affects no member. When `requires-python` changed, or the lockfile at the merge base cannot be read, every member is still affected, and a rule for `uv.lock` still decides instead.
 
 ## [0.1.0]
