@@ -144,14 +144,15 @@ Outside the action, `uvaffected --base <ref> --github-matrix` writes the same ou
 
 ## Files outside the members
 
-A change to one of these files at the workspace root affects every member, because they hold what all members share:
+A change to one of these files at the workspace root affects every member, because they hold settings that all members share:
 
 | File | Holds |
 | ---- | ----- |
 | `pyproject.toml` | The workspace members, `[tool.uv]` settings, and the root project if there is one |
 | `uv.toml` | uv settings |
-| `uv.lock` | The resolution of every member |
 | `.python-version` | The default Python version |
+
+A change to `uv.lock` affects the members whose locked dependencies changed: those whose own entry, or the entry of a package they need, differs from the lockfile at the merge base, exactly as `uvaffected hash` would show. A new version of a package that only `api` needs affects `api` alone, and a lockfile that uv only rewrote, such as for a new `revision`, affects no member. When `requires-python` changed, or the lockfile at the merge base cannot be read, every member is affected.
 
 Any other file outside every member, such as `README.md`, `.github/workflows/ci.yml` or a shared `scripts/` folder, affects no member, and is listed on stderr and in `--json`. Rules in the root `pyproject.toml` say what such files affect:
 
@@ -166,7 +167,7 @@ Any other file outside every member, such as `README.md`, `.github/workflows/ci.
 - Each key is a glob relative to the workspace root, matched against the whole path, case-sensitively: `*` matches within one folder and `**` any number of folders.
 - Each value is `"all"`, or a list of member names; `[]` affects nothing. The members that depend on the listed ones are affected too.
 - A file that matches a rule affects what its rules say instead of the member it is in, so `"**/*.md" = []` keeps documentation changes from starting any tests. A file that matches several rules affects what all of them say.
-- The four files above are rules too. Repeat one of their names to change it, such as `".python-version" = []`.
+- The three files above are rules too. Repeat one of their names to change it, such as `".python-version" = []`. A rule for `uv.lock`, such as `"uv.lock" = "all"`, replaces the comparison of the lockfiles.
 - For a workspace in a folder of the repository, paths outside the workspace root start with `../`: `"../shared/**" = "all"`.
 
 ## Cache keys
@@ -197,8 +198,8 @@ The hash covers every extra and dependency group of the member, so it also chang
 2. **The members**, found as uv finds them: the root project, if the root `pyproject.toml` has a `[project]` table, and each folder that a `members` glob matches, that has a `pyproject.toml` and that no `exclude` glob matches, unless it sets `tool.uv.managed = false`. As in uv, `*` in an `exclude` glob also matches `/`. Names are normalized, so `Lib_Utils` is `lib-utils`.
 3. **The lockfile.** `uv.lock` must list exactly these members, each in its folder. If it does not, as after adding a member without running `uv lock`, uvaffected stops with exit code 2 rather than guess the dependencies.
 4. **The changed files**: `git diff --name-only --no-renames` between HEAD and its merge base with `--base`. Only committed changes count, not the working tree or the index. A moved file counts at its old and its new path, so a file moved from one member to another affects both.
-5. **Each file** goes to the rules that match it; otherwise to the member whose folder holds it, the innermost one where members are nested, as they are inside a root project; otherwise it is unmatched.
-6. **The dependents**, from `uv.lock`: every member that needs an affected member through its dependencies or extras is affected, then the members that need those, and so on. Packages from an index count as links in that chain too. A dependency group belongs to its own member: a member that has `lib-utils` in its `dev` group is affected by a change to `lib-utils`, because its tests use it, but the members that depend on that member are not.
+5. **Each file** goes to the rules that match it; `uv.lock` otherwise to the members whose locked dependencies changed; any other file to the member whose folder holds it, the innermost one where members are nested, as they are inside a root project; otherwise it is unmatched.
+6. **The dependents**, from `uv.lock`: every member that needs an affected member through its dependencies or extras is affected, then the members that need those, and so on. Packages from an index count as links in that chain too. A dependency group belongs to its own member: a member that has `lib-utils` in its `dev` group is affected by a change to `lib-utils`, because its tests use it, but the members that depend on that member are not. Neither are those of a member that a change to `uv.lock` affects: the comparison of the lockfiles already found each member whose own locked dependencies changed.
 
 ## Safety
 
@@ -212,14 +213,12 @@ The hash covers every extra and dependency group of the member, so it also chang
 ## Limits
 
 - uvaffected sees the dependencies declared in `uv.lock`, not imports. A member that imports another without declaring it, or tests that read files from another member's folder, need a rule.
-- A change to `uv.lock`, such as a new version of one package, affects every member.
 - A dependency through an extra counts, even if no member installs that extra.
 - The root project, when there is one, holds every file outside the other members, and `run` runs the command for it at the workspace root, where pytest also collects the other members' tests unless `testpaths` says otherwise.
 - A path dependency outside the workspace, such as `{ path = "../shared" }`, is not a member: its changes are unmatched unless a rule covers them.
 
 ## Roadmap
 
-- Count a change to `uv.lock` only for the members whose locked dependencies changed
 - Leave out a member's dependents when only its tests changed
 - `--why`, to show why each member is affected
 

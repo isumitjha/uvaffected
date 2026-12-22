@@ -4,6 +4,10 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Changed
+
+- A change to `uv.lock` affects only the members whose locked dependencies changed: those whose own entry, or the entry of a package they need, differs from the lockfile at the merge base. A lockfile that only uv rewrote affects no member. When `requires-python` changed, or the lockfile at the merge base cannot be read, every member is still affected, and a rule for `uv.lock` still decides instead.
+
 ## [0.1.0]
 
 ### Added
