@@ -9,6 +9,7 @@ through others, is affected too.
 
 import argparse
 import contextlib
+import dataclasses
 import fnmatch
 import hashlib
 import json
@@ -30,12 +31,12 @@ from typing import Any
 
 GIT_TIMEOUT = 60  # seconds
 RUN_TIMEOUT = 3600  # seconds, for the command in each member
-# Changes to these files at the workspace root affect every member: they hold the settings and the
-# resolution that all members share. `[tool.uvaffected.paths]` can map them differently.
+# Changes to these files at the workspace root affect every member: they hold settings that all
+# members share. A change to uv.lock affects the members whose locked dependencies it changes.
+# `[tool.uvaffected.paths]` can map any of them differently.
 DEFAULT_RULES: dict[str, Any] = {
     "pyproject.toml": "all",
     "uv.toml": "all",
-    "uv.lock": "all",
     ".python-version": "all",
 }
 NAME = re.compile(r"[a-z0-9]([a-z0-9._-]*[a-z0-9])?", re.IGNORECASE)  # a valid project name
@@ -220,9 +221,9 @@ def shallow_hint(root: Path, message: str) -> str:
     return message
 
 
-def changed_files(root: Path, base: str) -> tuple[str, list[str]]:
-    """The commit that `base` names, and the files that changed between its merge base with HEAD
-    and HEAD, relative to the workspace root."""
+def changed_files(root: Path, base: str) -> tuple[str, str, list[str]]:
+    """The commit that `base` names, its merge base with HEAD, and the files that changed between
+    that merge base and HEAD, relative to the workspace root."""
     if not base or base.startswith("-"):
         raise Failure(f"refusing --base {base!r}: give a commit or a branch")
     prefix = os.fsdecode(git(root, "rev-parse", "--show-prefix").removesuffix(b"\n"))
@@ -249,7 +250,7 @@ def changed_files(root: Path, base: str) -> tuple[str, list[str]]:
         "--",
     )
     files = {os.fsdecode(name) for name in output.split(b"\0") if name}
-    return sha, sorted(posixpath.relpath(name, prefix or ".") for name in files)
+    return sha, merge_base, sorted(posixpath.relpath(name, prefix or ".") for name in files)
 
 
 def owner(folders: dict[str, str], path: PurePosixPath) -> str | None:
@@ -261,11 +262,31 @@ def owner(folders: dict[str, str], path: PurePosixPath) -> str | None:
     return None
 
 
-def select(workspace: Workspace, files: list[str]) -> tuple[set[str], list[str]]:
-    """The members that `files` touch themselves, and the files outside every member that no rule
+def relocked(workspace: Workspace, merge_base: str) -> set[str]:
+    """The members whose locked dependencies, as `lock_hash` covers them, differ in uv.lock at
+    `merge_base`: all of them if that uv.lock cannot be read."""
+    text = git(workspace.root, "cat-file", "blob", f"{merge_base}:./uv.lock", ok=(0, 128))
+    try:
+        before = tomllib.loads(text.decode())
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        before = {}
+    if before.get("version") != 1:
+        return set(workspace.members)
+    earlier = dataclasses.replace(workspace, lock=before)
+    return {
+        name for name in workspace.members if lock_hash(workspace, name) != lock_hash(earlier, name)
+    }
+
+
+def select(
+    workspace: Workspace, files: list[str], merge_base: str
+) -> tuple[set[str], set[str], list[str]]:
+    """The members that `files` touch themselves; if uv.lock changed and no rule covers it, the
+    members whose locked dependencies changed; and the files outside every member that no rule
     covers. A file that a rule covers affects what its rules say, not the member it is in."""
     folders = {folder: name for name, folder in workspace.members.items()}
     touched: set[str] = set()
+    locked: set[str] = set()
     unmatched = []
     for name in files:
         path = PurePosixPath(name)
@@ -274,11 +295,13 @@ def select(workspace: Workspace, files: list[str]) -> tuple[set[str], list[str]]
             touched.update(workspace.members if target == "all" else target)
         if targets:
             continue
-        if member := owner(folders, path):
+        if name == "uv.lock":
+            locked = relocked(workspace, merge_base)
+        elif member := owner(folders, path):
             touched.add(member)
         else:
             unmatched.append(name)
-    return touched, unmatched
+    return touched, locked, unmatched
 
 
 def graph(lock: Toml) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
@@ -321,8 +344,8 @@ def affected(args: argparse.Namespace) -> tuple[Workspace, str | None, list[str]
     workspace = load(Path.cwd())
     if args.all:
         return workspace, None, sorted(workspace.members), []
-    commit, files = changed_files(workspace.root, args.base)
-    touched, unmatched = select(workspace, files)
+    commit, merge_base, files = changed_files(workspace.root, args.base)
+    touched, locked, unmatched = select(workspace, files, merge_base)
     if unmatched:
         names = ", ".join(map(printable, unmatched[:SHOWN]))
         if len(unmatched) > SHOWN:
@@ -331,7 +354,9 @@ def affected(args: argparse.Namespace) -> tuple[Workspace, str | None, list[str]
             f"uvaffected: no member or rule covers {count(len(unmatched), 'changed file')}: {names}",
             file=sys.stderr,
         )
-    return workspace, commit, sorted(with_dependents(workspace, touched)), unmatched
+    # The lock hash of a member already covers what it needs, so a member that depends on one in
+    # `locked` is in `locked` too if its own locked dependencies changed, and is unaffected if not.
+    return workspace, commit, sorted(with_dependents(workspace, touched) | locked), unmatched
 
 
 def list_members(args: argparse.Namespace) -> int:

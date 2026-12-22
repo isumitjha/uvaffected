@@ -66,7 +66,7 @@ def test_a_change_affects_its_member_and_the_members_that_depend_on_it(
     assert affected(capsys) == members
 
 
-@pytest.mark.parametrize("changed", ["pyproject.toml", "uv.lock", ".python-version", "uv.toml"])
+@pytest.mark.parametrize("changed", ["pyproject.toml", ".python-version", "uv.toml"])
 def test_shared_files_at_the_root_affect_every_member(repo, capsys, changed):
     touch(repo, changed)
     assert affected(capsys) == ALL
@@ -75,6 +75,57 @@ def test_shared_files_at_the_root_affect_every_member(repo, capsys, changed):
 def test_only_the_root_files_are_shared(repo, capsys):
     touch(repo, *(f"services/api/plugins/auth/{name}" for name in ("uv.lock", ".python-version")))
     assert affected(capsys) == ["auth"]
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "members"),
+    [
+        # lib-utils needs six, and api has lib-utils in its dev group; auth and core do not need it.
+        (
+            'name = "six"\nversion = "1.17.0"',
+            'name = "six"\nversion = "1.17.1"',
+            ["api", "lib-utils"],
+        ),
+        ('requires-python = ">=3.13"', 'requires-python = ">=3.14"', ALL),
+        ("revision = 5", "revision = 6", []),
+    ],
+)
+def test_a_lock_change_affects_the_members_whose_dependencies_changed(
+    repo, capsys, old, new, members
+):
+    edit(repo / "uv.lock", old, new)
+    commit(repo, {})
+    code, out, err = uvaffected(capsys, "--base", "main", "--json")
+    assert (code, err) == (0, "")
+    found = json.loads(out)
+    assert [member["name"] for member in found["members"]] == members
+    assert found["unmatched"] == []
+
+
+@pytest.mark.parametrize("before", [None, "version = ", "version = 2\n"])
+def test_a_lock_that_cannot_be_read_at_the_merge_base_affects_every_member(repo, capsys, before):
+    lock = (repo / "uv.lock").read_text()
+    base = commit(repo, {"uv.lock": before}, "Before")
+    commit(repo, {"uv.lock": lock})
+    assert affected(capsys, base) == ALL
+
+
+def test_a_lock_change_in_a_workspace_in_a_folder_of_the_repository(tmp_path, capsys, monkeypatch):
+    repo = tmp_path / "repo"
+    shutil.copytree(FIXTURE, repo / "python")
+    git(tmp_path, "init", "-q", "-b", "main", "repo")
+    commit(repo, {})
+    edit(repo / "python" / "uv.lock", 'version = "1.17.0"', 'version = "1.17.1"')
+    commit(repo, {})
+    monkeypatch.chdir(repo / "python")
+    assert affected(capsys, "HEAD~1") == ["api", "lib-utils"]
+
+
+def test_a_rule_for_the_lock_still_decides(repo, capsys):
+    base = rules(repo, '[tool.uvaffected.paths]\n"uv.lock" = "all"\n')
+    edit(repo / "uv.lock", "revision = 5", "revision = 6")
+    commit(repo, {})
+    assert affected(capsys, base) == ALL
 
 
 def test_a_file_moved_between_members_affects_both(repo, capsys):
@@ -160,7 +211,7 @@ RULES = """
         ("docs/guide/index.html", [], []),
         ("packages/core/README.md", [], []),  # a rule decides instead of the member
         (".python-version", [], []),  # a default rule, replaced
-        ("uv.lock", ALL, []),  # a default rule, kept
+        ("uv.toml", ALL, []),  # a default rule, kept
     ],
 )
 def test_rules_map_files_to_members(repo, capsys, changed, members, unmatched):
@@ -244,6 +295,7 @@ def root_project(workspace):
         ("packages/legacy/src/module.py", ["monorepo"]),
         ("services/api/plugins/auth/src/module.py", ["auth"]),
         ("pyproject.toml", [*ALL, "monorepo"]),
+        ("uv.lock", []),  # compared, not given to the root project
     ],
 )
 def test_a_root_project_holds_every_file_outside_the_other_members(repo, capsys, changed, members):
