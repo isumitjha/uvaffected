@@ -4,6 +4,8 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.2.0]
+
 ### Added
 
 - `--why` prints next to each member why it is affected: a file that changed in it, in its tests or not, a rule and the file it matched, a change to its locked dependencies, or the member or package it depends on. `--json` gives the same reason as `why` for each member.
