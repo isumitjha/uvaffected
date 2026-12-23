@@ -4,6 +4,10 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- `--why` prints next to each member why it is affected: a file that changed in it, in its tests or not, a rule and the file it matched, a change to its locked dependencies, or the member or package it depends on. `--json` gives the same reason as `why` for each member.
+
 ### Changed
 
 - A change to a member's tests affects that member, not the members that depend on it. The tests are the files that match the globs in `tests` in `[tool.uvaffected]`, relative to each member's folder: `tests/**` by default, and `tests = []` turns it off.

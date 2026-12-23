@@ -31,7 +31,16 @@ lib-utils
 
 The change is what `git diff origin/main...HEAD` shows: everything since HEAD's merge base with `--base`, as in a pull request. The members are printed one per line, sorted by name; a change that touches no member prints nothing and still exits 0. Messages go to stderr, so the list can feed a script. `--all` lists every member, for runs with nothing to compare with.
 
-`--json` adds each member's folder and the files that no member or rule covers:
+`--why` says why each member is in the list: a file that changed in it, a rule and the file it matched, a change to its locked dependencies, or the member it depends on:
+
+```console
+$ uvaffected --base origin/main --why
+uvaffected: no member or rule covers 1 changed file: README.md
+api: depends on lib-utils
+lib-utils: packages/lib/src/lib_utils/text.py changed
+```
+
+`--json` adds each member's folder and the same reason, and the files that no member or rule covers:
 
 ```console
 $ uvaffected --base origin/main --json
@@ -40,11 +49,13 @@ $ uvaffected --base origin/main --json
   "members": [
     {
       "name": "api",
-      "path": "services/api"
+      "path": "services/api",
+      "why": "depends on lib-utils"
     },
     {
       "name": "lib-utils",
-      "path": "packages/lib"
+      "path": "packages/lib",
+      "why": "packages/lib/src/lib_utils/text.py changed"
     }
   ],
   "unmatched": [
@@ -218,7 +229,7 @@ The hash covers every extra and dependency group of the member, so it also chang
 - **git.** It runs git from an absolute `PATH` entry only, never from a relative one such as `.`, which would run a file from the repository, with a fixed argument list, no shell and a timeout of 60 seconds. A `--base` that starts with `-` is refused, so it cannot be read as an option, and it is resolved to a commit before anything else uses it.
 - **run.** A command name is looked up in absolute `PATH` entries only; a path such as `./check.sh` is run as given, from each member's folder. There is no shell, and the command reads no input. Each member's command runs in a process group of its own. After `--timeout` seconds (default 3600), or on Ctrl-C, it is stopped with everything it started.
 - **Links.** A member that is a symbolic link, or inside one, is refused: changed files are matched to members by their path in git, which a link would hide. `**` in a `members` glob does not follow links to folders.
-- **Output.** The GitHub outputs are one line of JSON each, where line breaks in folder names are escaped, so a crafted folder name cannot add or change an output. File names on stderr are printed with control characters escaped, so they cannot start a line with a workflow command or send escape sequences to a terminal. Member names must be valid project names.
+- **Output.** The GitHub outputs are one line of JSON each, where line breaks in folder names are escaped, so a crafted folder name cannot add or change an output. File names on stderr and in `--why` are printed with control characters escaped, so they cannot start a line with a workflow command or send escape sequences to a terminal. Member names must be valid project names.
 - **The action.** Its input reaches the script only as an environment variable, never as text in it, and is passed as `--base=<value>`. It installs nothing and uses no token.
 
 ## Limits
@@ -227,10 +238,6 @@ The hash covers every extra and dependency group of the member, so it also chang
 - A dependency through an extra counts, even if no member installs that extra.
 - The root project, when there is one, holds every file outside the other members, and `run` runs the command for it at the workspace root, where pytest also collects the other members' tests unless `testpaths` says otherwise.
 - A path dependency outside the workspace, such as `{ path = "../shared" }`, is not a member: its changes are unmatched unless a rule covers them.
-
-## Roadmap
-
-- `--why`, to show why each member is affected
 
 ## Development
 
